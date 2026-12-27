@@ -1,0 +1,100 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "port/android/**"
+      - "port/linux/**"
+      - ".github/workflows/android-build.yml"
+  pull_request:
+    paths:
+      - "port/android/**"
+      - "port/linux/**"
+      - ".github/workflows/android-build.yml"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init required submodule (gtasamf)
+        run: git submodule update --init thirdparty/gtasamf
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Android SDK components
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses || true
+          CMAKE_PKG="$("$SDKMANAGER" --list | grep -oE 'cmake;3\.(2[5-9]|[3-9][0-9])\.[0-9]+' | sort -V | tail -n 1)"
+          echo "Using $CMAKE_PKG"
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" "$CMAKE_PKG"
+          CMAKE_VER="${CMAKE_PKG#cmake;}"
+          sed -i "s/version = \"3.22.1\"/version = \"$CMAKE_VER\"/" port/android/app/build.gradle.kts
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Cache native dependencies (SDL2, OpenAL Soft, ogg, vorbis)
+        uses: actions/cache@v4
+        with:
+          path: port/android/thirdparty
+          key: android-deps-sdl2.30.11-oal1.23.1-ogg1.3.5-vorbis1.3.7
+
+      - name: Fetch native deps and copy SDL2 Java sources
+        run: bash port/android/setup_deps.sh
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+          validate-wrappers: false
+
+      - name: Apply Android Phase 1 patch to port/linux
+        run: |
+          if [ -f port_linux_android_phase1.patch ]; then
+            git apply --check port_linux_android_phase1.patch && git apply port_linux_android_phase1.patch || echo "Patch already applied or skipped"
+          fi
+
+      - name: Build Release APK (arm64-v8a, stripped)
+        working-directory: port/android
+        run: gradle assembleRelease --stacktrace --no-daemon
+
+      - name: Upload Release APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sa-modern-android-release-arm64
+          path: port/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload native build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-logs
+          path: |
+            port/android/app/.cxx/**
+            port/android/app/build/outputs/logs/**
+          if-no-files-found: ignore
