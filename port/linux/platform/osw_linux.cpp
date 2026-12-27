@@ -1733,6 +1733,11 @@ extern "C" void gtaTranslateShiftKey(RsKeyCodes *ck, int down) {
     RsKeyboardEventHandler(rsKEYUP, ck);
 }
 
+#ifdef __ANDROID__
+// vpad: keadaan game untuk ikon dinamis (port/android, vpad_state_probe.cpp)
+extern "C" void vpad_update_snapshot_from_game_thread(void);
+#endif
+
 // MainWndProc's cases, for the window layer's events
 static void HandleEvent(const PortEvent &event) {
   switch (event.type) {
@@ -2343,6 +2348,9 @@ int main(int argc, char **argv) {
         break;
       }
       }
+#ifdef __ANDROID__
+      vpad_update_snapshot_from_game_thread();
+#endif
       bWindowActive = TRUE;
     }
 

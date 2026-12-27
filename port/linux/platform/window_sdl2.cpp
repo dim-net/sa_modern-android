@@ -298,6 +298,9 @@ int TranslateKey(const SDL_Keysym &key) {
 // point does (COMMAND_ACTIVATE_SAVE_MENU)
 SDL_Joystick *testPad;
 bool testMouseLeft;
+#ifdef __ANDROID__
+bool androidTapPending;
+#endif
 bool testSaveMenu;
 int testPadFile = -1;
 std::string testPadLine;
@@ -1346,6 +1349,13 @@ bool PortWindowPollEvent(PortEvent *event) {
       }
       return true;
     }
+#ifdef __ANDROID__
+    case SDL_MOUSEBUTTONDOWN:
+      // tap cepat: tekan dan lepas bisa terjadi dalam satu frame
+      if (sdl.button.button == SDL_BUTTON_LEFT)
+        androidTapPending = true;
+      break;
+#endif
     case SDL_MOUSEWHEEL:
       // DirectInput's lZ is in WHEEL_DELTA units (120 a notch), and turns as
       // the wheel does: positive away from the player. Under the system's
@@ -1446,14 +1456,30 @@ void PortWindowHoldMouse(bool hold) {
   UpdateRelativeMouse();
 }
 
+#ifdef __ANDROID__
+extern "C" void vpad_take_mouse_delta(int *dx, int *dy);
+#endif
+
 void PortWindowGetMouseState(PortMouseState *state) {
   Uint32 buttons = SDL_GetRelativeMouseState(&state->dx, &state->dy);
+#ifdef __ANDROID__
+  int camDx, camDy;
+  vpad_take_mouse_delta(&camDx, &camDy);
+  state->dx += camDx;
+  state->dy += camDy;
+#endif
   state->wheel = wheelSinceRead;
   wheelSinceRead = 0;
   memset(state->buttons, 0, sizeof(state->buttons));
   // DirectInput's order: left, right, middle, then the two X buttons
   state->buttons[0] =
       ((buttons & SDL_BUTTON_LMASK) || testMouseLeft) ? 0x80 : 0;
+#ifdef __ANDROID__
+  if (androidTapPending) {
+    state->buttons[0] = 0x80;
+    androidTapPending = false;
+  }
+#endif
   state->buttons[1] = (buttons & SDL_BUTTON_RMASK) ? 0x80 : 0;
   state->buttons[2] = (buttons & SDL_BUTTON_MMASK) ? 0x80 : 0;
   state->buttons[3] = (buttons & SDL_BUTTON_X1MASK) ? 0x80 : 0;
@@ -1568,9 +1594,32 @@ PortKeyboardLayout PortWindowKeyboardLayout() {
   return PORT_LAYOUT_OTHER;
 }
 
+#ifdef __ANDROID__
+// kembali dari background: surface EGL baru, tapi context di thread render masih
+// menempel ke surface lama (layar hitam, suara jalan)
+static SDL_atomic_t androidRebind;
+static int SDLCALL AndroidForegroundWatch(void *, SDL_Event *event) {
+  if (event->type == SDL_APP_DIDENTERFOREGROUND)
+    SDL_AtomicSet(&androidRebind, 1);
+  return 1;
+}
+#endif
+
 void PortWindowSwap(bool vsync) {
   if (!context)
     return;
+#ifdef __ANDROID__
+  static bool watching;
+  if (!watching) {
+    watching = true;
+    SDL_AddEventWatch(AndroidForegroundWatch, nullptr);
+  }
+  if (SDL_AtomicCAS(&androidRebind, 1, 0)) {
+    SDL_GL_MakeCurrent(window, nullptr);
+    if (SDL_GL_MakeCurrent(window, context) != 0)
+      PortLogInfo("Android: rebind GL: %s\n", SDL_GetError());
+  }
+#endif
   // on the thread whose context is current (the render queue's): the flip's
   // rwRASTERFLIPWAITVSYNC, which PC's psCameraShowRaster passes with the frame
   // limiter on (D3D9's _rwD3D9RasterShowRaster resets the device with
